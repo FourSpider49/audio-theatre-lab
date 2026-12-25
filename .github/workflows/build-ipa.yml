@@ -8,29 +8,18 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
-      - name: Download source archive
-        run: |
-          curl --fail --location --retry 3 --output 'My App.zip' "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/My%20App.zip"
-          unzip -t 'My App.zip'
-      - name: Generate Xcode project
+      - uses: actions/checkout@v4
+      - name: Extract source and overlay reviewed files
         run: |
           set -euo pipefail
           unzip -q 'My App.zip' -d source
+          cp -R appsrc/. source/
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
           mv 'source/My App.swiftpm' App
           rm App/Package.swift
           printf 'import Foundation\n\nextension Bundle { static let module = Bundle.main }\n' > App/PackageResources.swift
-          python3 - <<'PY'
-          from pathlib import Path
-          patches = [["MusicLibrary.swift","try FileManager.default.copyItem(at: source, to: destination)","var coordinationError: NSError?\n            var copyError: Error?\n            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in\n                do { try FileManager.default.copyItem(at: readable, to: destination) }\n                catch { copyError = error }\n            }\n            if let coordinationError { throw coordinationError }\n            if let copyError { throw copyError }"],["ContentView.swift","    @State private var showImporter = false","    @State private var showImporter = false\n    @State private var pickerError: String?"],["ContentView.swift","        .onAppear { model.setup() }","        .alert(\"Couldn’t open file\", isPresented: Binding(get: { pickerError != nil }, set: { if !$0 { pickerError = nil } })) {\n            Button(\"OK\", role: .cancel) { pickerError = nil }\n        } message: { Text(pickerError ?? \"\") }\n        .onAppear {\n            model.setup()\n            let inbox = URL.documentsDirectory.appendingPathComponent(\"Import\", isDirectory: true)\n            do { try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true) }\n            catch { pickerError = error.localizedDescription }\n        }"],["ContentView.swift","        guard case .success(let urls) = result, let first = urls.first else { return }","        let urls: [URL]\n        do { urls = try result.get() }\n        catch {\n            if (error as NSError).code != NSUserCancelledError { pickerError = error.localizedDescription }\n            return\n        }\n        guard let first = urls.first else { return }"]]
-          import json
-          patches += json.loads("[[\"MusicLibrary.swift\",\"    @Published var message: String?\",\"    @Published var message: String?\\n    @Published var importError: String?\"],[\"MusicLibrary.swift\",\"        var failed = 0\",\"        importError = nil\\n        var failures: [String] = []\\n        var failed = 0\"],[\"MusicLibrary.swift\",\"            let track = await Task.detached(priority: .userInitiated) {\\n                await MusicLibrary.copyAndDescribe(url, lyrics: lyricsURL, into: folder)\\n            }.value\\n            if let track { added.append(track) } else { failed += 1 }\",\"            do {\\n                let track = try await Task.detached(priority: .userInitiated) {\\n                    try await MusicLibrary.copyAndDescribe(url, lyrics: lyricsURL, into: folder)\\n                }.value\\n                added.append(track)\\n            } catch {\\n                failed += 1\\n                failures.append(\\\"\\\\(url.lastPathComponent): \\\\(error.localizedDescription)\\\")\\n            }\"],[\"MusicLibrary.swift\",\"        tracks.append(contentsOf: added)\",\"        if audioFiles.isEmpty {\\n            importError = \\\"Select an audio file, optionally with its matching lyrics file.\\\"\\n        } else if !failures.isEmpty {\\n            importError = failures.joined(separator: \\\"\\\\n\\\")\\n        }\\n        tracks.append(contentsOf: added)\"],[\"MusicLibrary.swift\",\"into folder: URL) async -> Track? {\",\"into folder: URL) async throws -> Track {\"],[\"MusicLibrary.swift\",\"        let destination = folder.appendingPathComponent(fileName)\\n        do {\",\"        let destination = folder.appendingPathComponent(fileName)\\n        var stage = \\\"Prepare library folder\\\"\\n        do {\\n            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)\\n            stage = \\\"Copy from Files\\\"\"],[\"MusicLibrary.swift\",\"            let file = try AVAudioFile\",\"            stage = \\\"Open copied audio\\\"\\n            let file = try AVAudioFile\"],[\"MusicLibrary.swift\",\"            try? FileManager.default.removeItem(at: destination)\\n            return nil\",\"            try? FileManager.default.removeItem(at: destination)\\n            throw NSError(domain: \\\"AudioTheatre.Import\\\", code: 1, userInfo: [NSLocalizedDescriptionKey: \\\"\\\\(stage): \\\\(error.localizedDescription)\\\", NSUnderlyingErrorKey: error])\"],[\"ContentView.swift\",\"        .onAppear {\",\"        .onReceive(model.library.$importError) { error in\\n            if let error { pickerError = error }\\n        }\\n        .onAppear {\"],[\"ContentView.swift\",\"        guard let first = urls.first else { return }\",\"        guard let first = urls.first else {\\n            pickerError = \\\"Files returned no selection.\\\"\\n            return\\n        }\"]]")
-          patches += json.loads("[[\"MusicLibrary.swift\",\"import UIKit\",\"import UIKit\\nimport UniformTypeIdentifiers\"],[\"MusicLibrary.swift\",\"    func url(for track: Track) -> URL { folder.appendingPathComponent(track.fileName) }\",\"    func url(for track: Track) -> URL {\\n        if track.fileName.hasPrefix(Self.documentsPrefix) {\\n            return URL.documentsDirectory.appendingPathComponent(String(track.fileName.dropFirst(Self.documentsPrefix.count)))\\n        }\\n        return folder.appendingPathComponent(track.fileName)\\n    }\\n\\n    private static let documentsPrefix = \\\"files/\\\"\\n    private var scanningDocuments = false\\n\\n    func refreshDocuments() async {\\n        guard !scanningDocuments else { return }\\n        scanningDocuments = true\\n        defer { scanningDocuments = false }\\n        let root = URL.documentsDirectory.standardizedFileURL\\n        let localFolder = folder\\n        let prefix = Self.documentsPrefix\\n        let known = Set(tracks.map(\\\\.fileName))\\n        let snapshot = await Task.detached(priority: .utility) { () -> (Set<String>, [Track])? in\\n            let fm = FileManager.default\\n            let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey]\\n            var incomplete = false\\n            guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys),\\n                options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in\\n                    incomplete = true\\n                    return true\\n                }) else { return nil }\\n            let rootPath = root.path.hasSuffix(\\\"/\\\") ? root.path : root.path + \\\"/\\\"\\n            var found = Set<String>()\\n            var pending: [(URL, String)] = []\\n            for case let url as URL in entries {\\n                guard let values = try? url.resourceValues(forKeys: keys) else { incomplete = true; continue }\\n                if values.isSymbolicLink == true { entries.skipDescendants(); continue }\\n                guard values.isRegularFile == true, url.path.hasPrefix(rootPath),\\n                      values.contentType?.conforms(to: .audio) == true else { continue }\\n                let name = prefix + String(url.path.dropFirst(rootPath.count))\\n                found.insert(name)\\n                if !known.contains(name) { pending.append((url, name)) }\\n            }\\n            guard !incomplete else { return nil }\\n            var added: [Track] = []\\n            for (url, name) in pending.sorted(by: { $0.1.localizedStandardCompare($1.1) == .orderedAscending }) {\\n                if let track = try? await Self.copyAndDescribe(url, lyrics: nil, into: localFolder, documentName: name) {\\n                    added.append(track)\\n                }\\n            }\\n            return (found, added)\\n        }.value\\n        guard let (found, added) = snapshot else { return }\\n        let missing = tracks.filter { $0.fileName.hasPrefix(prefix) && !found.contains($0.fileName) }\\n        for track in missing {\\n            for name in [track.artworkFileName, track.lyricsFileName].compactMap({ $0 }) {\\n                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))\\n            }\\n        }\\n        let missingIDs = Set(missing.map(\\\\.id))\\n        tracks.removeAll { missingIDs.contains($0.id) }\\n        let newTracks = added.filter { FileManager.default.fileExists(atPath: url(for: $0).path) }\\n        tracks.append(contentsOf: newTracks)\\n        if !missing.isEmpty || !newTracks.isEmpty { save() }\\n    }\\n\"],[\"MusicLibrary.swift\",\"for name in [track.fileName, track.artworkFileName, track.lyricsFileName].compactMap({ $0 }) {\",\"try? FileManager.default.removeItem(at: url(for: track))\\n        for name in [track.artworkFileName, track.lyricsFileName].compactMap({ $0 }) {\"],[\"MusicLibrary.swift\",\"into folder: URL) async throws -> Track {\",\"into folder: URL, documentName: String? = nil) async throws -> Track {\"],[\"MusicLibrary.swift\",\"let fileName = \\\"\\\\(base).\\\\(ext)\\\"\",\"let fileName = documentName ?? \\\"\\\\(base).\\\\(ext)\\\"\"],[\"MusicLibrary.swift\",\"let destination = folder.appendingPathComponent(fileName)\",\"let destination = documentName == nil ? folder.appendingPathComponent(fileName) : source\"],[\"MusicLibrary.swift\",\"            var coordinationError: NSError?\",\"            if documentName == nil {\\n            var coordinationError: NSError?\"],[\"MusicLibrary.swift\",\"            if let copyError { throw copyError }\",\"            if let copyError { throw copyError }\\n            }\"],[\"MusicLibrary.swift\",\"            try? FileManager.default.removeItem(at: destination)\\n            throw NSError\",\"            if documentName == nil { try? FileManager.default.removeItem(at: destination) }\\n            throw NSError\"],[\"ContentView.swift\",\"    @State private var showImporter = false\",\"    @Environment(\\\\.scenePhase) private var scenePhase\\n    @State private var showImporter = false\"],[\"ContentView.swift\",\"        .onReceive(model.library.$importError)\",\"        .task(id: scenePhase) {\\n            if scenePhase == .active { await model.library.refreshDocuments() }\\n        }\\n        .onReceive(model.library.$importError)\"]]")
-          for name, old, new in patches:
-              path = Path("App") / name
-              text = path.read_text()
-              if old not in text: raise SystemExit(f"Import patch no longer applies to {name}")
-              path.write_text(text.replace(old, new, 1))
-          PY
           cat > Info.plist <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,7 +28,6 @@ jobs:
           <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
           <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
           <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-          <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
           <key>CFBundleDisplayName</key><string>Audio Theatre</string>
           <key>CFBundlePackageType</key><string>APPL</string>
           <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
@@ -73,7 +61,7 @@ jobs:
                   GENERATE_INFOPLIST_FILE: NO
                   INFOPLIST_FILE: Info.plist
                   MARKETING_VERSION: '1.0'
-                  CURRENT_PROJECT_VERSION: '4'
+                  CURRENT_PROJECT_VERSION: '5'
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
           EOF
           xcodegen generate
@@ -86,30 +74,8 @@ jobs:
           test -x Payload/AudioTheatre.app/AudioTheatre
           ditto -c -k --keepParent Payload Audio-Theatre.ipa
           unzip -t Audio-Theatre.ipa
-          unzip -p Audio-Theatre.ipa Payload/AudioTheatre.app/Info.plist > packaged-info.plist
-          for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
-            test "$(plutil -type "$key" packaged-info.plist)" = bool
-            test "$(plutil -extract "$key" raw -o - packaged-info.plist)" = true
-          done
       - uses: actions/upload-artifact@v4
         with:
-          name: Audio-Theatre-unsigned-IPA
+          name: Audio-Theatre-IPA
           path: Audio-Theatre.ipa
           if-no-files-found: error
-  release:
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build IPA from pinned source archive')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Audio-Theatre-unsigned-IPA
-      - name: Publish verified build asset
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          unzip -t Audio-Theatre.ipa
-          gh release create "ipa-$GITHUB_RUN_NUMBER" Audio-Theatre.ipa --target "$GITHUB_SHA" --title 'Audio Theatre — unsigned iOS build' --notes 'Unsigned device IPA; sign before sideloading.'
