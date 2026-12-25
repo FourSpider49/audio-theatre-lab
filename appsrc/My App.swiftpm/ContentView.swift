@@ -21,7 +21,7 @@ enum ImportPurpose {
     var types: [UTType] {
         let lrc = UTType(filenameExtension: "lrc") ?? .plainText
         switch self {
-        case .music: return [.audio, lrc, .plainText]      // songs, plus .lrc/.txt lyrics with matching names
+        case .music: return [.audio, .folder, lrc, .plainText]      // songs, plus .lrc/.txt lyrics with matching names
         case .lyrics: return [lrc, .plainText]
         case .artwork: return [.image]
         }
@@ -31,6 +31,7 @@ enum ImportPurpose {
 /// Apple Music-style shell: sidebar, a top bar with transport buttons, a "now playing" display and menus,
 /// and a full-screen player with lyrics. Bars use the system's Liquid Glass on iOS 26.
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = PlayerModel()
     @State private var selection: SidebarItem? = .songs
     @State private var search = ""
@@ -71,6 +72,9 @@ struct ContentView: View {
             Text(pickerError ?? "")
         }
         .onAppear { model.setup() }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.library.scanLocalFolders() }
+        }
     }
 
     // MARK: Sidebar and content
