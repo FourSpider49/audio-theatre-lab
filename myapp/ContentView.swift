@@ -1,0 +1,166 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
+    case songs = "Songs", albums = "Albums", artists = "Artists", sound = "Sound", lab = "Lab"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .songs: return "music.note"
+        case .albums: return "square.stack"
+        case .artists: return "music.mic"
+        case .sound: return "slider.horizontal.3"
+        case .lab: return "testtube.2"
+        }
+    }
+}
+
+enum ImportPurpose {
+    case music, lyrics, artwork
+
+    var types: [UTType] {
+        let lrc = UTType(filenameExtension: "lrc") ?? .plainText
+        switch self {
+        case .music: return [.audio, lrc, .plainText]      // songs, plus .lrc/.txt lyrics with matching names
+        case .lyrics: return [lrc, .plainText]
+        case .artwork: return [.image]
+        }
+    }
+}
+
+/// Apple Music-style shell: sidebar, a top bar with transport buttons, a "now playing" display and menus,
+/// and a full-screen player with lyrics. Bars use the system's Liquid Glass on iOS 26.
+struct ContentView: View {
+    @StateObject private var model = PlayerModel()
+    @State private var selection: SidebarItem? = .songs
+    @State private var search = ""
+    @State private var showNowPlaying = false
+    @State private var showImporter = false
+    @State private var importPurpose = ImportPurpose.music
+    @State private var columnVisibility = NavigationSplitViewVisibility.automatic
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar
+        } detail: {
+            NavigationStack {
+                detail
+                    .toolbar { toolbarContent }
+            }
+            .searchable(text: $search, placement: .toolbar, prompt: "Search Library")
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: importPurpose.types,
+                      allowsMultipleSelection: importPurpose == .music) { result in
+            handleImport(result)
+        }
+        .fullScreenCover(isPresented: $showNowPlaying) {
+            FullPlayerView(model: model) { purpose in
+                showNowPlaying = false                                  // the picker cannot open on top of the player
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { openImporter(purpose) }
+            }
+        }
+        .fullScreenCover(isPresented: $model.showCalibration) {
+            CalibrationView(model: model)
+        }
+        .onAppear { model.setup() }
+    }
+
+    // MARK: Sidebar and content
+
+    private var sidebar: some View {
+        List(selection: $selection) {
+            Section("Library") {
+                ForEach([SidebarItem.songs, .albums, .artists]) { item in
+                    Label(item.rawValue, systemImage: item.symbol).tag(item)
+                }
+            }
+            Section("Spatial") {
+                ForEach([SidebarItem.sound, .lab]) { item in
+                    Label(item.rawValue, systemImage: item.symbol).tag(item)
+                }
+            }
+        }
+        .navigationTitle("Music")
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        switch selection ?? .songs {
+        case .songs: SongsView(model: model, library: model.library, search: search)
+        case .albums: AlbumsView(model: model, library: model.library, search: search, kind: .albums)
+        case .artists: AlbumsView(model: model, library: model.library, search: search, kind: .artists)
+        case .sound: SoundView(model: model)
+        case .lab: LabView(model: model)
+        }
+    }
+
+    // MARK: Top bar (like Apple Music on the Mac: transport left, display centre, menus right)
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            Button { model.shuffle.toggle() } label: { Image(systemName: "shuffle") }
+                .foregroundStyle(model.shuffle ? Color.accentColor : Color.secondary)
+            Button { model.previous() } label: { Image(systemName: "backward.fill") }
+            Button { model.togglePlay() } label: { Image(systemName: model.isPlaying ? "pause.fill" : "play.fill") }
+            Button { model.next() } label: { Image(systemName: "forward.fill") }
+            Button { model.repeatAll.toggle() } label: { Image(systemName: "repeat") }
+                .foregroundStyle(model.repeatAll ? Color.accentColor : Color.secondary)
+        }
+        ToolbarItem(placement: .principal) {
+            NowPlayingPill(model: model) { showNowPlaying = true }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            soundMenu
+            libraryMenu
+        }
+    }
+
+    private var soundMenu: some View {
+        Menu {
+            Picker("Mode", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
+                ForEach(PlaybackMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.inline)
+            Picker("Preset", selection: Binding(get: { model.selectedPreset }, set: { model.select($0) })) {
+                ForEach(Preset.all) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.inline)
+            Toggle("Room Reflections", isOn: Binding(get: { model.roomEnabled }, set: { model.setRoom($0) }))
+            Divider()
+            Button("Calibrate Head Tracking…", systemImage: "faceid") { model.openCalibration() }
+            Button("Sound Settings…", systemImage: "slider.horizontal.3") { selection = .sound }
+        } label: {
+            Label("Sound", systemImage: "waveform.circle")
+        }
+    }
+
+    private var libraryMenu: some View {
+        Menu {
+            Button("Add Music…", systemImage: "plus") { openImporter(.music) }
+            Divider()
+            Button("Add Lyrics to Current Song…", systemImage: "text.quote") { openImporter(.lyrics) }
+                .disabled(model.currentTrack == nil)
+            Button("Set Artwork for Current Song…", systemImage: "photo") { openImporter(.artwork) }
+                .disabled(model.currentTrack == nil)
+        } label: {
+            Label("Library", systemImage: "plus.circle")
+        }
+    }
+
+    // MARK: Importing
+
+    private func openImporter(_ purpose: ImportPurpose) {
+        importPurpose = purpose
+        showImporter = true
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let first = urls.first else { return }
+        switch importPurpose {
+        case .music: model.addFiles(urls)
+        case .lyrics: model.addLyrics(from: first)
+        case .artwork: model.setArtwork(from: first)
+        }
+    }
+}
