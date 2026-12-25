@@ -101,16 +101,87 @@ final class MusicLibrary: ObservableObject {
 
     /// Copies the picked files into the library. Pick .lrc / .txt files with the same name as a song to attach
     /// its lyrics. Returns the songs that were added (in the order picked).
+    private static let audioExtensions: Set<String> = ["mp3", "m4a", "wav"]
+    private static let scanIndexKey = "EightDLocationScanIndex"
+
+    private static func audioFiles(in root: URL, excluding managed: URL? = nil) -> [URL] {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard let entries = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        var found: [URL] = []
+        for case let url as URL in entries {
+            if url.standardizedFileURL.path == managed?.standardizedFileURL.path {
+                entries.skipDescendants()
+                continue
+            }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isSymbolicLink == true { entries.skipDescendants(); continue }
+            if values.isRegularFile == true, audioExtensions.contains(url.pathExtension.lowercased()) {
+                found.append(url)
+            }
+        }
+        return found
+    }
+
+    func scanLocalFolders() async {
+        guard !isImporting else { return }
+        let fm = FileManager.default
+        let roots: [(FileManager.SearchPathDirectory, String)] = [
+            (.documentDirectory, "documents"), (.applicationSupportDirectory, "support")
+        ]
+        var seen = Set(UserDefaults.standard.stringArray(forKey: Self.scanIndexKey) ?? [])
+        isImporting = true
+        defer { isImporting = false }
+        var changed = false
+        for (kind, label) in roots {
+            guard let root = fm.urls(for: kind, in: .userDomainMask).first else { continue }
+            let prefix = root.standardizedFileURL.path + "/"
+            for url in Self.audioFiles(in: root, excluding: folder) {
+                let path = url.standardizedFileURL.path
+                guard path.hasPrefix(prefix) else { continue }
+                let key = label + ":" + path.dropFirst(prefix.count)
+                guard !seen.contains(key) else { continue }
+                if let track = await Self.copyAndDescribe(url, lyrics: nil, into: folder) {
+                    tracks.append(track)
+                    seen.insert(key)
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            save()
+            UserDefaults.standard.set(Array(seen), forKey: Self.scanIndexKey)
+        }
+    }
+
     func importFiles(_ urls: [URL]) async -> [Track] {
+        guard !isImporting else {
+            message = "The library is busy. Try adding files again shortly."
+            return []
+        }
+        var scoped: [URL] = []
+        defer { for url in scoped { url.stopAccessingSecurityScopedResource() } }
+        var expanded: [URL] = []
+        var emptyFolders = 0
+        for url in urls {
+            if url.startAccessingSecurityScopedResource() { scoped.append(url) }
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                let files = Self.audioFiles(in: url)
+                if files.isEmpty { emptyFolders += 1 }
+                expanded.append(contentsOf: files)
+            } else { expanded.append(url) }
+        }
         isImporting = true
         defer { isImporting = false }
 
         let lyricExtensions: Set<String> = ["lrc", "txt"]
         var lyricsByName: [String: URL] = [:]
-        for url in urls where lyricExtensions.contains(url.pathExtension.lowercased()) {
+        for url in expanded where lyricExtensions.contains(url.pathExtension.lowercased()) {
             lyricsByName[url.deletingPathExtension().lastPathComponent.lowercased()] = url
         }
-        let audioFiles = urls.filter { !lyricExtensions.contains($0.pathExtension.lowercased()) }
+        var unique = Set<URL>()
+        let audioFiles = expanded.filter { !lyricExtensions.contains($0.pathExtension.lowercased()) && unique.insert($0.standardizedFileURL).inserted }
 
         let folder = self.folder
         var added: [Track] = []
@@ -125,7 +196,7 @@ final class MusicLibrary: ObservableObject {
 
         tracks.append(contentsOf: added)
         save()
-        message = failed == 0 ? nil : "\(failed) file\(failed == 1 ? "" : "s") could not be added"
+        message = failed == 0 ? (emptyFolders == 0 ? nil : "No supported audio found in one or more folders.") : "\(failed) file\(failed == 1 ? "" : "s") could not be added"
         DiagnosticsLogger.shared.event("LIB", "imported \(added.count) song(s), \(failed) failed, library now \(tracks.count)")
         return added
     }
