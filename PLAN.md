@@ -1,8 +1,6 @@
-# Risk plan
+# Audio-Theatre source review plan
 
-- High: Removing an indexed track can delete the original Files document; separate unlist from delete.
-- Medium: One unreadable entry discards the scan; preserve confirmed additions and avoid pruning on incomplete scans.
-- Medium: Foreground scans and picker imports can interleave at awaits; reconcile IDs at merge.
-- Medium: Paths are track IDs; rename/move can lose library association. Test persistence and consider stable IDs.
-- Medium: Textual patches replace the first match; require exactly one match before writing.
-- Low: Long batch error alerts are hard to read; summarize and expose details separately.
+- First, reproduce a single MP3 import from On My iPad and iCloud Drive. Separate picker errors, provider copy failures, and AVAudioFile open failures.
+- For a VLC-style library, keep Files entries distinct from copied imports; persist exclusions on unlist, and require confirmation for deleting originals.
+- Add a foreground rescan only after defining stable identity, merge-time deduplication, and pruning rules for incomplete scans.
+- Packaging follow-up: the existing workflow consumes My App.zip, not appsrc. No workflow or build was run for this review.
