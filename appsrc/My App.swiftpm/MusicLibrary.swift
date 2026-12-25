@@ -67,6 +67,21 @@ final class MusicLibrary: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var isImporting = false
     @Published var message: String?
+    @Published private(set) var scanStatus = "D2 · scanned 0 folders · 0 tracks · FIXED-2"
+    @Published private(set) var scanWarning = false
+    @Published var pickToast: String?
+
+    func noteScanError(_ step: String, _ detail: String) {
+        scanWarning = true
+        scanStatus = "D2 · ERR \(step): \(detail)"
+        print("[FIXED-2] \(scanStatus)")
+    }
+
+    private func noteScan(_ step: String, folders: Int, tracks: Int, last: String) {
+        scanWarning = tracks == 0
+        scanStatus = "D2 · scanned \(folders) folders · \(tracks) tracks" + (tracks == 0 ? " · \(last)" : "")
+        print("[FIXED-2] \(step): \(scanStatus), last=\(last)")
+    }
 
     private let folder: URL
     private let indexURL: URL
@@ -101,26 +116,31 @@ final class MusicLibrary: ObservableObject {
 
     /// Copies the picked files into the library. Pick .lrc / .txt files with the same name as a song to attach
     /// its lyrics. Returns the songs that were added (in the order picked).
-    private static let audioExtensions: Set<String> = ["mp3", "m4a", "wav"]
+    private static let audioExtensions: Set<String> = ["mp3", "m4a", "wav", "aac", "flac"]
     private static let scanIndexKey = "EightDLocationScanIndex"
 
-    private static func audioFiles(in root: URL, excluding managed: URL? = nil) -> [URL] {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+    private static func audioFiles(in root: URL, excluding managed: URL? = nil, folders: inout Int, issues: inout Int) throws -> [URL] {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+        var enumerationError: Error?
         guard let entries = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
+            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, error in enumerationError = error; return true }
+        ) else { throw CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: root.path]) }
+        folders += 1
         var found: [URL] = []
         for case let url as URL in entries {
             if url.standardizedFileURL.path == managed?.standardizedFileURL.path {
                 entries.skipDescendants()
                 continue
             }
-            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { issues += 1; continue }
             if values.isSymbolicLink == true { entries.skipDescendants(); continue }
+            if values.isDirectory == true { folders += 1 }
             if values.isRegularFile == true, audioExtensions.contains(url.pathExtension.lowercased()) {
                 found.append(url)
             }
         }
+        if let enumerationError { throw enumerationError }
         return found
     }
 
@@ -134,10 +154,18 @@ final class MusicLibrary: ObservableObject {
         isImporting = true
         defer { isImporting = false }
         var changed = false
+        var folders = 0, issues = 0, found = 0
+        var paths: [String] = []
+        var scanError: String?
         for (kind, label) in roots {
             guard let root = fm.urls(for: kind, in: .userDomainMask).first else { continue }
             let prefix = root.standardizedFileURL.path + "/"
-            for url in Self.audioFiles(in: root, excluding: folder) {
+            paths.append(root.path)
+            let files: [URL]
+            do { files = try Self.audioFiles(in: root, excluding: folder, folders: &folders, issues: &issues) }
+            catch { issues += 1; scanError = "\(root.path): \(error.localizedDescription)"; continue }
+            found += files.count
+            for url in files {
                 let path = url.standardizedFileURL.path
                 guard path.hasPrefix(prefix) else { continue }
                 let key = label + ":" + path.dropFirst(prefix.count)
@@ -146,8 +174,14 @@ final class MusicLibrary: ObservableObject {
                     tracks.append(track)
                     seen.insert(key)
                     changed = true
-                }
+                } else { issues += 1 }
             }
+        }
+        noteScan("local scan", folders: folders, tracks: found, last: paths.last ?? "–")
+        if let scanError { noteScanError("local scan", scanError) }
+        else if issues > 0 { noteScanError("local copy/decode", "\(issues) failed; \(paths.last ?? "–")") }
+        if found == 0 || issues > 0 {
+            message = "Step: local library scan/copy/decode. Paths scanned: \(paths.joined(separator: ", ")). Issues: \(issues). Scanned \(folders) folders, \(found) tracks. (FIXED-2)"
         }
         if changed {
             save()
@@ -157,19 +191,28 @@ final class MusicLibrary: ObservableObject {
 
     func importFiles(_ urls: [URL]) async -> [Track] {
         guard !isImporting else {
-            message = "The library is busy. Try adding files again shortly."
+            message = "Step: import queue (busy). Paths scanned: none. Files found: 0. Try again shortly. (FIXED-2)"
             return []
         }
         var scoped: [URL] = []
         defer { for url in scoped { url.stopAccessingSecurityScopedResource() } }
         var expanded: [URL] = []
-        var emptyFolders = 0
+        message = nil
+        var folders = 0, scanIssues = 0, emptyFolders = 0
+        var scanError: String?
         for url in urls {
             if url.startAccessingSecurityScopedResource() { scoped.append(url) }
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                let files = Self.audioFiles(in: url)
-                if files.isEmpty { emptyFolders += 1 }
-                expanded.append(contentsOf: files)
+                do {
+                    let files = try Self.audioFiles(in: url, folders: &folders, issues: &scanIssues)
+                    if files.isEmpty { emptyFolders += 1 }
+                    pickToast = "Picked: \(url.lastPathComponent) · found \(files.count)"
+                    expanded.append(contentsOf: files)
+                } catch {
+                    scanIssues += 1
+                    scanError = "\(url.path): \(error.localizedDescription)"
+                    pickToast = "Picked: \(url.lastPathComponent) · found 0"
+                }
             } else { expanded.append(url) }
         }
         isImporting = true
@@ -196,7 +239,13 @@ final class MusicLibrary: ObservableObject {
 
         tracks.append(contentsOf: added)
         save()
-        message = failed == 0 ? (emptyFolders == 0 ? nil : "No supported audio found in one or more folders.") : "\(failed) file\(failed == 1 ? "" : "s") could not be added"
+        noteScan("picked files", folders: folders, tracks: audioFiles.count, last: urls.last?.path ?? "–")
+        if let scanError { noteScanError("folder scan", scanError) }
+        else if failed > 0 { noteScanError("audio copy/decode", "\(failed) failed; \(urls.last?.path ?? "–")") }
+        if failed > 0 || emptyFolders > 0 || scanIssues > 0 || audioFiles.isEmpty {
+            let step = failed > 0 ? "audio copy/decode" : "picked folder scan"
+            message = "Step: \(step). Paths scanned: \(urls.map(\.path).joined(separator: ", ")). Failed: \(failed + scanIssues). Scanned \(folders) folders, \(audioFiles.count) tracks. (FIXED-2)"
+        }
         DiagnosticsLogger.shared.event("LIB", "imported \(added.count) song(s), \(failed) failed, library now \(tracks.count)")
         return added
     }

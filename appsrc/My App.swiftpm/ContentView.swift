@@ -38,6 +38,9 @@ struct ContentView: View {
     @State private var showNowPlaying = false
     @State private var showImporter = false
     @State private var pickerError: String?
+    @State private var scanStatus = "D2 · FIXED-2"
+    @State private var scanWarning = false
+    @State private var pickToast: String?
     @State private var importPurpose = ImportPurpose.music
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
@@ -50,6 +53,21 @@ struct ContentView: View {
                     .toolbar { toolbarContent }
             }
             .searchable(text: $search, placement: .toolbar, prompt: "Search Library")
+        }
+        .safeAreaInset(edge: .bottom, alignment: .leading) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(scanStatus).font(.caption2).padding(6)
+                    .background(scanWarning ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15), in: Capsule())
+                if let pickToast { Text(pickToast).font(.caption).padding(6).background(.regularMaterial, in: Capsule()) }
+            }.padding(.leading, 8)
+        }
+        .onReceive(model.library.$scanStatus) { scanStatus = $0 }
+        .onReceive(model.library.$scanWarning) { scanWarning = $0 }
+        .onReceive(model.library.$pickToast) { pickToast = $0 }
+        .task(id: pickToast) {
+            guard let shown = pickToast else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled && pickToast == shown { model.library.pickToast = nil }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: importPurpose.types,
                       allowsMultipleSelection: importPurpose == .music) { result in
@@ -70,6 +88,9 @@ struct ContentView: View {
             Button("OK", role: .cancel) { pickerError = nil }
         } message: {
             Text(pickerError ?? "")
+        }
+        .onReceive(model.library.$message) { message in
+            if let message { pickerError = message }
         }
         .onAppear { model.setup() }
         .task(id: scenePhase) {
@@ -92,6 +113,7 @@ struct ContentView: View {
                 }
             }
         }
+
         .navigationTitle("Music")
     }
 
@@ -174,11 +196,15 @@ struct ContentView: View {
         case .failure(let error):
             let failure = error as NSError
             if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
-                pickerError = failure.localizedDescription
+                model.library.noteScanError("Files picker", failure.localizedDescription)
+                pickerError = "Step: Files picker. Paths scanned: none. Files found: 0. \(failure.localizedDescription) (FIXED-2)"
             }
             return
         }
-        guard let first = urls.first else { return }
+        guard let first = urls.first else {
+            pickerError = "Step: Files picker. Paths scanned: none. Files found: 0. Scanned 0 folders, 0 tracks. (FIXED-2)"
+            return
+        }
         switch importPurpose {
         case .music: model.addFiles(urls)
         case .lyrics: model.addLyrics(from: first)
