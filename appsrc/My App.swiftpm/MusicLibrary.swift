@@ -198,7 +198,16 @@ final class MusicLibrary: ObservableObject {
         let fileName = "\(base).\(ext)"
         let destination = folder.appendingPathComponent(fileName)
         do {
-            try FileManager.default.copyItem(at: source, to: destination)
+            var coordinationError: NSError?
+            var copyError: Error?
+            NSFileCoordinator(filePresenter: nil).coordinate(
+                readingItemAt: source, options: [], error: &coordinationError
+            ) { readableURL in
+                do { try FileManager.default.copyItem(at: readableURL, to: destination) }
+                catch { copyError = error }
+            }
+            if let coordinationError { throw coordinationError }
+            if let copyError { throw copyError }
             let file = try AVAudioFile(forReading: destination)          // proves it can be played, gives the length
             let duration = Double(file.length) / file.processingFormat.sampleRate
 
