@@ -36,6 +36,7 @@ struct ContentView: View {
     @State private var search = ""
     @State private var showNowPlaying = false
     @State private var showImporter = false
+    @State private var pickerError: String?
     @State private var importPurpose = ImportPurpose.music
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
@@ -61,6 +62,13 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $model.showCalibration) {
             CalibrationView(model: model)
+        }
+        .alert("Couldn’t open file", isPresented: Binding(
+            get: { pickerError != nil }, set: { if !$0 { pickerError = nil } }
+        )) {
+            Button("OK", role: .cancel) { pickerError = nil }
+        } message: {
+            Text(pickerError ?? "")
         }
         .onAppear { model.setup() }
     }
@@ -156,7 +164,17 @@ struct ContentView: View {
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let first = urls.first else { return }
+        let urls: [URL]
+        switch result {
+        case .success(let picked): urls = picked
+        case .failure(let error):
+            let failure = error as NSError
+            if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
+                pickerError = failure.localizedDescription
+            }
+            return
+        }
+        guard let first = urls.first else { return }
         switch importPurpose {
         case .music: model.addFiles(urls)
         case .lyrics: model.addLyrics(from: first)
