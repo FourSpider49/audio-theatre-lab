@@ -83,6 +83,90 @@ final class MusicLibrary: ObservableObject {
         print("[FIXED-2] \(step): \(scanStatus), last=\(last)")
     }
 
+    @Published private(set) var folderStatus = "P:–"
+    @Published private(set) var folderWarning = false
+
+    private func folderReport(_ text: String, warning: Bool) {
+        folderStatus = text
+        folderWarning = warning
+        print("[FIXED-3] \(text)")
+    }
+
+    private static func listFolderAudio(_ root: URL) throws -> [URL] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isPackageKey]
+        var pending = [root]
+        var tracks: [URL] = []
+        var firstError: Error?
+        while let folder = pending.popLast() {
+            do {
+                let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                                                          options: [.skipsHiddenFiles])
+                for url in entries {
+                    do {
+                        let v = try url.resourceValues(forKeys: Set(keys))
+                        if v.isSymbolicLink == true || v.isPackage == true { continue }
+                        if v.isDirectory == true { pending.append(url) }
+                        else if v.isRegularFile == true, audioExtensions.contains(url.pathExtension.lowercased()) {
+                            tracks.append(url)
+                        }
+                    } catch { if firstError == nil { firstError = error } }
+                }
+            } catch { if firstError == nil { firstError = error } }
+        }
+        if tracks.isEmpty, let firstError { throw firstError }
+        return tracks
+    }
+
+    func importPickedFolders(_ urls: [URL]) async {
+        guard !urls.isEmpty else { folderReport("P:ERR no folder URL returned", warning: true); return }
+        for url in urls { await importPickedFolder(url) }
+    }
+
+    private func importPickedFolder(_ url: URL) async {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let name = url.lastPathComponent
+        folderReport("P:\(scoped ? "ok" : "en"):scanning \(name)", warning: false)
+        var files: [URL]
+        var fallback = !scoped
+        do {
+            if scoped {
+                do {
+                    var folders = 0, issues = 0
+                    files = try Self.audioFiles(in: url, folders: &folders, issues: &issues)
+                    if files.isEmpty || issues > 0 {
+                        fallback = true
+                        files = try Self.listFolderAudio(url)
+                    }
+                } catch {
+                    fallback = true
+                    files = try Self.listFolderAudio(url)
+                }
+            } else {
+                files = try Self.listFolderAudio(url)
+            }
+        } catch {
+            pickToast = "Picked: \(name) · found 0"
+            folderReport("P:ERR \(name): \(error.localizedDescription)", warning: true)
+            return
+        }
+        pickToast = "Picked: \(name) · found \(files.count)"
+        guard !files.isEmpty else {
+            folderReport(fallback ? "P:ERR fallback found 0 · \(name)" : "P:0:found 0 · \(name)", warning: true)
+            return
+        }
+        for _ in 0..<50 {
+            if !isImporting { break }
+            do { try await Task.sleep(for: .milliseconds(100)) }
+            catch { folderReport("P:ERR \(name): import cancelled", warning: true); return }
+        }
+        guard !isImporting else { folderReport("P:ERR \(name): library busy", warning: true); return }
+        let added = await importFiles(files)
+        let route = fallback ? "en" : "ok"
+        folderReport(added.count == files.count ? "P:\(route):found \(files.count)" :
+            "P:ERR copy/decode · found \(files.count), added \(added.count)", warning: added.count != files.count)
+    }
+
     private let folder: URL
     private let indexURL: URL
 

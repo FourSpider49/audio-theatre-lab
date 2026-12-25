@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
@@ -21,7 +22,7 @@ enum ImportPurpose {
     var types: [UTType] {
         let lrc = UTType(filenameExtension: "lrc") ?? .plainText
         switch self {
-        case .music: return [.audio, .folder, lrc, .plainText]      // songs, plus .lrc/.txt lyrics with matching names
+        case .music: return [.audio, lrc, .plainText]      // songs, plus .lrc/.txt lyrics with matching names
         case .lyrics: return [lrc, .plainText]
         case .artwork: return [.image]
         }
@@ -37,6 +38,9 @@ struct ContentView: View {
     @State private var search = ""
     @State private var showNowPlaying = false
     @State private var showImporter = false
+    @State private var showFolderPicker = false
+    @State private var folderStatus = "P:–"
+    @State private var folderWarning = false
     @State private var pickerError: String?
     @State private var scanStatus = "D2 · FIXED-2"
     @State private var scanWarning = false
@@ -56,10 +60,18 @@ struct ContentView: View {
         }
         .safeAreaInset(edge: .bottom, alignment: .leading) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(scanStatus).font(.caption2).padding(6)
-                    .background(scanWarning ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15), in: Capsule())
+                Text("\(scanStatus) · \(folderStatus) · FIXED-3").font(.caption2).padding(6)
+                    .background((scanWarning || folderWarning) ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15), in: Capsule())
                 if let pickToast { Text(pickToast).font(.caption).padding(6).background(.regularMaterial, in: Capsule()) }
             }.padding(.leading, 8)
+        }
+        .onReceive(model.library.$folderStatus) { folderStatus = $0 }
+        .onReceive(model.library.$folderWarning) { folderWarning = $0 }
+        .sheet(isPresented: $showFolderPicker) {
+            FolderDocumentPicker { urls in
+                showFolderPicker = false
+                Task { await model.library.importPickedFolders(urls) }
+            } cancelled: { showFolderPicker = false }
         }
         .onReceive(model.library.$scanStatus) { scanStatus = $0 }
         .onReceive(model.library.$scanWarning) { scanWarning = $0 }
@@ -172,6 +184,7 @@ struct ContentView: View {
     private var libraryMenu: some View {
         Menu {
             Button("Add Music…", systemImage: "plus") { openImporter(.music) }
+            Button("Add Folder…", systemImage: "folder.badge.plus") { showFolderPicker = true }
             Divider()
             Button("Add Lyrics to Current Song…", systemImage: "text.quote") { openImporter(.lyrics) }
                 .disabled(model.currentTrack == nil)
@@ -210,5 +223,33 @@ struct ContentView: View {
         case .lyrics: model.addLyrics(from: first)
         case .artwork: model.setArtwork(from: first)
         }
+    }
+}
+
+
+private struct FolderDocumentPicker: UIViewControllerRepresentable {
+    let picked: ([URL]) -> Void
+    let cancelled: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(picked: picked, cancelled: cancelled) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let picked: ([URL]) -> Void
+        let cancelled: () -> Void
+        init(picked: @escaping ([URL]) -> Void, cancelled: @escaping () -> Void) {
+            self.picked = picked
+            self.cancelled = cancelled
+        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            picked(urls)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { cancelled() }
     }
 }

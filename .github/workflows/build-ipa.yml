@@ -15,7 +15,7 @@ jobs:
           unzip -q 'My App.zip' -d source
           cp -R appsrc/. source/
           cmp "appsrc/My App.swiftpm/ContentView.swift" "source/My App.swiftpm/ContentView.swift"
-          grep -F "FIXED-2" "source/My App.swiftpm/ContentView.swift"
+          grep -F "FIXED-3" "source/My App.swiftpm/ContentView.swift"
       - name: Generate Xcode project
         run: |
           set -euo pipefail
@@ -63,7 +63,7 @@ jobs:
                   GENERATE_INFOPLIST_FILE: NO
                   INFOPLIST_FILE: Info.plist
                   MARKETING_VERSION: '1.0'
-                  CURRENT_PROJECT_VERSION: '6'
+                  CURRENT_PROJECT_VERSION: '7'
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
           EOF
           xcodegen generate
